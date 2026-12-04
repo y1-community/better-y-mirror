@@ -49,8 +49,10 @@ public final class Saver {
     public static final String KEY_CLOCK = "ss_clock_color";
     public static final String KEY_TEXT = "ss_text_color";
     public static final String KEY_TINT = "ss_tint";
-    /** The picture of "Set as -> Screensaver"; absent = the theme's global wallpaper. */
+    /** The theme's own picture, set on applying a theme; absent = the global wallpaper. */
     public static final String KEY_IMAGE = "ss_image";
+    /** The user's picture ("Set as -> Screensaver", Wallpaper -> Screensaver); kept across themes. */
+    public static final String KEY_CUSTOM = "ss_custom";
 
     /** Brightness in percent, the preview's values: 0..100, the index is the percent. */
     public static final int[] BRIGHTS = new int[101];
@@ -74,7 +76,9 @@ public final class Saver {
 
     public static final int BG_LIGHT = 0;
     public static final int BG_DARK = 1;
-    public static final int BG_WALLPAPER = 2;
+    public static final int BG_THEME = 2;
+    public static final int BG_CUSTOM = 3;
+    public static final int BGS = 4;
 
     public static final int COLOR_LIGHT = 0;
     public static final int COLOR_DARK = 1;
@@ -319,14 +323,12 @@ public final class Saver {
         if (a.getMark() != WALL_ROW) return false;
         try {
             ImageView img = (ImageView) ((Activity) a).findViewById(R.id.img);
-            Bitmap b = wall(a);
-            // a large picture is read once, off the wheel's thread; the global preview stands in meanwhile
-            if (b == null) {
-                prefetchWall(a, img);
-                b = WallpaperUtils.INSTANCE.getGlobalBitmapPreview();
-            }
+            String p = Prefs.getString(a, KEY_CUSTOM, null);
+            Bitmap b = wallOf(p);
+            // a large picture is read once, off the wheel's thread; black stands in meanwhile
+            if (b == null && p != null) prefetch(a, p, img);
             if (b != null) img.setImageBitmap(b);
-            else img.setImageResource(R.drawable.bg_main);
+            else img.setImageDrawable(new android.graphics.drawable.ColorDrawable(0xFF000000));
         } catch (Throwable t) {
         }
         return true;
@@ -335,40 +337,105 @@ public final class Saver {
     /** {@code WallpaperActivity.save}: the gallery opened from the saver's row keeps the pick here. */
     public static void picked(Activity a, String path) {
         try {
-            if (a.getIntent().getIntExtra("type", 0) == WALL_TYPE) {
-                Prefs.setString(a, KEY_IMAGE, path);
-                Prefs.setInt(a, KEY_BG, BG_WALLPAPER);
-            }
-            prefetchWall(a, null);
+            if (a.getIntent().getIntExtra("type", 0) == WALL_TYPE) setCustom(a, path);
+            else prefetchWall(a, null);
         } catch (Throwable t) {
         }
     }
 
-    // ---- the picture, read once per path ----------------------------------------------------
+    /** The user's picture becomes the saver's Custom background, and that background is chosen. */
+    public static void setCustom(Context c, String path) {
+        Prefs.setString(c, KEY_CUSTOM, path);
+        Prefs.setInt(c, KEY_BG, BG_CUSTOM);
+        prefetchWall(c, null);
+    }
 
-    private static String wallKey;
-    private static Bitmap wallBmp;
+    // ---- the pictures, each file read once --------------------------------------------------
+
+    /**
+     * Who holds a full-screen picture: the saver, the USB screen, Cover Flow. One file named by
+     * several of them is one Bitmap: a role finds it held by another before it reads anything.
+     */
+    private static final int R_SAVER = 0, R_USB = 1, R_FLOW = 2, ROLES = 3;
+    private static final String[] heldPath = new String[ROLES];
+    private static final Bitmap[] heldBmp = new Bitmap[ROLES];
+    /** One full-screen decode at a time: a second reader of the same file waits and takes the first's. */
+    private static final Object DECODE = new Object();
     private static String wallLoading;
+
+    /**
+     * The picture file the chosen background shows: the theme's or the user's; null for Light,
+     * Dark and for none set (Theme background then shows the global wallpaper, Custom black).
+     */
+    public static String path(Context c) {
+        int bg = Prefs.val(c, KEY_BG);
+        if (bg == BG_THEME) return Prefs.getString(c, KEY_IMAGE, null);
+        if (bg == BG_CUSTOM) return Prefs.getString(c, KEY_CUSTOM, null);
+        return null;
+    }
 
     /** The saver's picture if already read; null otherwise (or when none is set). */
     public static Bitmap wall(Context c) {
-        String p = Prefs.getString(c, KEY_IMAGE, null);
-        synchronized (Saver.class) {
-            return p != null && p.equals(wallKey) ? wallBmp : null;
+        return wallOf(path(c));
+    }
+
+    private static Bitmap wallOf(String p) {
+        Bitmap[] got = new Bitmap[1];
+        return p != null && held(p, got) ? got[0] : null;
+    }
+
+    /** {@code path} held by any role: true and the picture in {@code out[0]} (null = unreadable). */
+    private static synchronized boolean held(String path, Bitmap[] out) {
+        for (int r = 0; r < ROLES; r++) {
+            if (path.equals(heldPath[r])) {
+                out[0] = heldBmp[r];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static synchronized void hold(int role, String path, Bitmap b) {
+        heldPath[role] = path;
+        heldBmp[role] = b;
+    }
+
+    /**
+     * The picture of {@code path} for {@code role}, read only if no role holds it yet. With
+     * {@code onlyKnown} a file missing now (a card not mounted yet, at boot) is not remembered.
+     */
+    private static Bitmap shared(Context c, int role, String path, boolean onlyKnown) {
+        Bitmap[] got = new Bitmap[1];
+        synchronized (DECODE) {
+            if (held(path, got)) {
+                hold(role, path, got[0]);
+                return got[0];
+            }
+            Bitmap b = picture(c, path, 480, 360);
+            if (!onlyKnown || b != null || WallpaperUtils.INSTANCE.getPresetMap().get(path) != null
+                    || new File(path).isFile()) {
+                hold(role, path, b);
+            }
+            return b;
         }
     }
 
     /** Reads the picture off the main thread; {@code show}, if still on this row, gets it after. */
     public static void prefetchWall(Context c, ImageView show) {
         if (c == null) return;
-        String p = Prefs.getString(c, KEY_IMAGE, null);
+        prefetch(c, path(c), show);
+    }
+
+    private static void prefetch(Context c, String p, ImageView show) {
+        Bitmap[] got = new Bitmap[1];
         synchronized (Saver.class) {
             // a picture no longer chosen (a theme without one, after a switch that keeps the process)
-            if (wallKey != null && !wallKey.equals(p)) {
-                wallKey = null;
-                wallBmp = null;
+            if (heldPath[R_SAVER] != null && !heldPath[R_SAVER].equals(p)) hold(R_SAVER, null, null);
+            if (p == null || p.equals(heldPath[R_SAVER]) || p.equals(wallLoading)) return;
+            if (held(p, got)) {
+                hold(R_SAVER, p, got[0]);
+                return;
             }
-            if (p == null || p.equals(wallKey) || p.equals(wallLoading)) return;
             wallLoading = p;
         }
         Context app = c.getApplicationContext();
@@ -377,18 +444,8 @@ public final class Saver {
 
     /** The picture of {@code path}, read now and remembered; for a reader already off the main thread. */
     public static Bitmap loadWall(Context c, String path) {
+        Bitmap b = shared(c, R_SAVER, path, true);
         synchronized (Saver.class) {
-            if (path.equals(wallKey)) return wallBmp;
-        }
-        Bitmap b = picture(c, path, 480, 360);
-        // a file missing now may be on a card not mounted yet (boot): not remembered as "no picture"
-        boolean known = b != null || WallpaperUtils.INSTANCE.getPresetMap().get(path) != null
-                || new File(path).isFile();
-        synchronized (Saver.class) {
-            if (known) {
-                wallKey = path;
-                wallBmp = b;
-            }
             if (path.equals(wallLoading)) wallLoading = null;
         }
         return b;
@@ -431,73 +488,62 @@ public final class Saver {
         }
     }
 
-    /** From {@code Theme.relaunch}: the old theme's {@code usb.*} is not kept for the new one. */
+    /** From {@code Theme.relaunch}: the old theme's USB and Cover Flow pictures are not kept for the new one. */
     public static synchronized void themeChanged() {
-        usbKey = null;
-        usbBmp = null;
+        hold(R_USB, null, null);
+        hold(R_FLOW, null, null);
     }
 
-    /** The saver's picture and the theme's {@code usb.*}, for the diagnostic report. */
+    /** The held pictures, each counted once, for the diagnostic report. */
     static long memBytes() {
         java.util.ArrayList all = new java.util.ArrayList();
         synchronized (Saver.class) {
-            all.add(wallBmp);
-            all.add(usbBmp);
+            for (int r = 0; r < ROLES; r++) all.add(heldBmp[r]);
         }
         return Diag.bitmapBytes(all);
     }
 
-    /** {@code screensaver.*} in a theme's folder; null for none and for the default theme. */
+    /** The theme's screensaver picture from its config; null for none and for the default theme. */
     public static String themePicture(String dir) {
-        return themeFile(dir, "screensaver");
+        return ThemeCfg.image(dir, ThemeCfg.IMG_SAVER);
     }
 
-    private static String usbKey;
-    private static Bitmap usbBmp;
-
-    /** The current theme's {@code usb.*} for the USB screen, read once per file; null for none. */
+    /** The current theme's USB picture for the USB screen, read once per file; null for none. */
     public static Bitmap themeUsb(Context c) {
+        return themeImage(c, R_USB, ThemeCfg.IMG_USB, true);
+    }
+
+    /**
+     * The current theme's Cover Flow background; null for none. With {@code read} false only a
+     * picture already in memory is given, so the main thread never decodes.
+     */
+    public static Bitmap themeFlow(Context c, boolean read) {
+        return themeImage(c, R_FLOW, ThemeCfg.IMG_FLOW, read);
+    }
+
+    /** The Cover Flow background in memory, unchecked against the theme's file; null for none yet. */
+    public static synchronized Bitmap flowShown() {
+        return heldBmp[R_FLOW];
+    }
+
+    private static Bitmap themeImage(Context c, int role, String key, boolean read) {
         try {
             String name = ThemeManager.INSTANCE.getThemeName();
             String path = name == null || name.length() == 0 ? null
-                    : themeFile(ThemeManager.themesPath + "/" + name, "usb");
+                    : ThemeCfg.image(ThemeManager.themesPath + "/" + name, key);
+            Bitmap[] got = new Bitmap[1];
             synchronized (Saver.class) {
-                if (usbKey != null && !usbKey.equals(path)) {
-                    usbKey = null;
-                    usbBmp = null;
+                if (heldPath[role] != null && !heldPath[role].equals(path)) hold(role, null, null);
+                if (path == null) return null;
+                if (held(path, got)) {
+                    hold(role, path, got[0]);
+                    return got[0];
                 }
             }
-            if (path == null) return null;
-            synchronized (Saver.class) {
-                if (path.equals(usbKey)) return usbBmp;
-            }
-            Bitmap b = picture(c, path, 480, 360);
-            synchronized (Saver.class) {
-                usbKey = path;
-                usbBmp = b;
-            }
-            return b;
+            return read ? shared(c, role, path, false) : null;
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    /** {@code <base>.png/.jpg/.jpeg} in {@code dir}, any case. */
-    static String themeFile(String dir, String base) {
-        try {
-            if (dir == null || dir.trim().length() == 0) return null;
-            File[] fs = new File(dir).listFiles();
-            if (fs == null) return null;
-            for (int i = 0; i < fs.length; i++) {
-                String n = fs[i].getName().toLowerCase(java.util.Locale.US);
-                if (fs[i].isFile() && (n.equals(base + ".png") || n.equals(base + ".jpg")
-                        || n.equals(base + ".jpeg"))) {
-                    return fs[i].getAbsolutePath();
-                }
-            }
-        } catch (Throwable t) {
-        }
-        return null;
     }
 
     /** Pixels a non-JPEG picture may decode to before it is subsampled on reading. */
@@ -518,11 +564,20 @@ public final class Saver {
     /**
      * A picture chosen as wallpaper, in place of stock's copy of it: cropped to the centre as the
      * screen shows it, on white, and written as a JPEG of {@link #WALL_W}x{@link #WALL_H}. Read by halves:
-     * decoded whole, a camera photo takes tens of megabytes.
+     * decoded whole, a camera photo takes tens of megabytes. A picture no larger than that is kept as
+     * it is (a theme's PNG background must not turn into a JPEG); only one with alpha is put on white,
+     * as a PNG.
      */
     public static void wallpaperFile(File f) {
         try {
             if (f == null) return;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            if (o.outWidth > 0 && o.outWidth <= WALL_W && o.outHeight > 0 && o.outHeight <= WALL_H) {
+                if (!"image/jpeg".equals(o.outMimeType)) whiteUnder(f);
+                return;
+            }
             Context c = com.innioasis.y1.Y1Application.Companion.getAppContext();
             Bitmap b = decode(c, f.getAbsolutePath(), WALL_W, WALL_H, false);
             if (b == null) return;
@@ -540,9 +595,33 @@ public final class Saver {
         }
     }
 
+    /** A picture with alpha rewritten over white, losslessly; one without alpha is left untouched. */
+    private static void whiteUnder(File f) throws java.io.IOException {
+        BitmapFactory.Options d = new BitmapFactory.Options();
+        d.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), d);
+        if (b == null) return;
+        if (!b.hasAlpha()) {
+            b.recycle();
+            return;
+        }
+        Bitmap out = Bitmap.createBitmap(b.getWidth(), b.getHeight(), Bitmap.Config.ARGB_8888);
+        out.eraseColor(0xFFFFFFFF);
+        new android.graphics.Canvas(out).drawBitmap(b, 0, 0, null);
+        b.recycle();
+        java.io.FileOutputStream os = new java.io.FileOutputStream(f);
+        try {
+            out.compress(Bitmap.CompressFormat.PNG, 100, os);
+            os.flush();
+        } finally {
+            os.close();
+            out.recycle();
+        }
+    }
+
     /**
      * A picture at its own size, or fitted into {@code w}x{@code h} when larger; never enlarged,
-     * the alpha kept. For the theme's {@code better-Y.*}, which stands where a drawable would.
+     * the alpha kept. For the theme's better-Y logo, which stands where a drawable would.
      */
     public static Bitmap fitted(Context c, String path, int w, int h) {
         Bitmap b = decode(c, path, w, h, true);

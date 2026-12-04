@@ -175,22 +175,29 @@ public final class PlGrid {
         cursor(rv, true);
     }
 
-    /** "Enable animations" off: the tiles paint the cursor themselves and the rows jump, as stock. */
+    /**
+     * "Enable animations" off: the rows jump, as stock, and the theme gallery and Playlists tiles
+     * paint the cursor themselves; the Photos frame stands on its tile, the same frame either way.
+     */
     private static void cursor(RecyclerView rv, boolean photos) {
-        if (rv == null || !Anim.on()) return;
-        Wheel.glides(rv, true);
+        if (rv == null) return;
+        boolean anim = Anim.on();
+        if (!anim && !photos) return;
+        if (anim) Wheel.glides(rv, true);
         if (movers.get(rv) == null) {
             Mover m = new Mover(photos);
             movers.put(rv, m);
             rv.addItemDecoration(m);
         }
-        rv.postDelayed(new Warm(rv), WARM_MS);
+        if (anim) rv.postDelayed(new Warm(rv), WARM_MS);
     }
 
-    /** The Photos tile's frame in place of {@code Theme.focusCard}: Mover's while it draws one. */
+    /** The Photos and wallpaper tile's frame: Mover's, the card's own only in the multi-selection. */
     public static void photoFocus(CardView card) {
         if (card == null) return;
-        if (!Anim.on() || multiMode(card.getContext())) {
+        // the card is transparent under Mover's frame: Photos.folder asks this mark instead
+        card.setTag(R.id.card, Boolean.TRUE);
+        if (multiMode(card.getContext())) {
             card.setCardBackgroundColor(Photos.focus(card.getContext()));
             return;
         }
@@ -202,6 +209,11 @@ public final class PlGrid {
                 break;
             }
         }
+    }
+
+    /** A Photos tile not under the cursor: drops {@link #photoFocus}'s mark (the tile is recycled). */
+    public static void photoPlain(CardView card) {
+        if (card != null) card.setTag(R.id.card, null);
     }
 
     /** Wheel, before the rows glide to {@code pos}: wait while the frame ends its way along a row. */
@@ -364,7 +376,7 @@ public final class PlGrid {
         /** A click swallowed at the list's end: the frame pushes on along the row and springs back. */
         public void bump(int dir) {
             RecyclerView rv = (RecyclerView) list.get();
-            if (rv == null || !has || leg) return;
+            if (rv == null || !has || leg || !Anim.on()) return;
             lv += dir * Loop.BUMP_V;
             rv.postInvalidateOnAnimation();
         }
@@ -399,7 +411,7 @@ public final class PlGrid {
         private boolean placed;
         /** When the list's draw reached the tiles: what they cost shows in a measured glide. */
         private long drawn;
-        private static final long FADE_MS = 60L;
+        private static final long FADE_MS = 45L;
         private final android.graphics.Paint fade = new android.graphics.Paint();
 
         /**
@@ -446,8 +458,8 @@ public final class PlGrid {
             fa = 1f;
         }
 
-        /** Photos' frame is 2px round the picture, inside the card's shadow padding. */
-        private static final float PHOTO_RING = 2f;
+        /** The Photos and wallpaper frame, in dp round the picture, inside the card's shadow padding. */
+        private static final float PHOTO_RING = 4f;
 
         /**
          * The frame's left and top for a tile, in content coordinates, its size, edges and radii
@@ -613,6 +625,8 @@ public final class PlGrid {
                 measure(rv);
                 int sel = cursorAt(rv);
                 if (photos) watch(a);
+                // no animations: the frame does not travel, it stands on the cursor's tile
+                if (photos && !Anim.on()) snap();
                 View tile = rv.getLayoutManager() == null ? null
                         : rv.getLayoutManager().findViewByPosition(sel);
                 long now = SystemClock.uptimeMillis();

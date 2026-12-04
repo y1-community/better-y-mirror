@@ -56,11 +56,12 @@ Halten Sie dazu auf dem gewünschten Design die obere Taste gedrückt und wähle
 Folgende Einstellungen werden gespeichert:
 
 Gerade läuft: Stil (außer "Cover neigen").
-Menü: Stil, Stil und Textfarbe der Statusleiste.
+Menü: Stil.
 Bildschirmschoner: Stil (außer "Helligkeit").
+Statusleiste: Stil und Textfarbe.
 Tastenklang: Klang.
 ---
-Um einen Hintergrund für den Bildschirmschoner (screensaver.*), einen Hintergrund für den USB-Bildschirm (usb.*) oder ein better-Y-Symbol (better-Y.*) hinzuzufügen, legen Sie Bilder mit den entsprechenden Dateinamen in den Ordner des Designs.
+Um einen Hintergrund für den Bildschirmschoner (screensaver), einen Hintergrund für den USB-Bildschirm (usb), einen Hintergrund für Cover Flow (coverflow) oder ein better-Y-Symbol (logo) hinzuzufügen, legen Sie die Bilder in den Ordner des Designs und tragen Sie ihre Dateinamen in die Gruppe "images" der Datei better-Y.json ein.
 
 Unterstützte Formate sind *.png, *.jpg und *.jpeg.
 ---
@@ -447,7 +448,8 @@ Wie lange der Bildschirmschoner bleibt, bevor sich der Bildschirm ausschaltet.
 [ss_background] Hintergrund
 * Hell
 * Dunkel
-* Hintergrundbild
+* Hintergrund des Themes
+* Eigener Hintergrund
 
 [ss_tint] Hintergrundtönung
 * Aus
